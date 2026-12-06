@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/gofiber/fiber/v2"
@@ -28,7 +29,33 @@ func New(db *pgxpool.Pool, r *redis.Client, cfg *config.Config) *Handlers {
 type Claims struct {
 	UserID uuid.UUID `json:"user_id"`
 	Email  string    `json:"email"`
+	Type   string    `json:"typ"`
 	jwt.RegisteredClaims
+}
+
+func (h *Handlers) Routes(app *fiber.App) {
+	app.Get("/health", h.Health)
+
+	api := app.Group("/api/v1")
+
+	auth := api.Group("/auth")
+	auth.Post("/register", h.Register)
+	auth.Post("/login", h.Login)
+	auth.Post("/refresh", h.Refresh)
+
+	users := api.Group("/users", h.AuthMiddleware)
+	users.Get("/", h.ListUsers)
+	users.Get("/:id", h.GetUser)
+	users.Post("/", h.CreateUser)
+	users.Patch("/:id", h.UpdateUser)
+	users.Delete("/:id", h.DeleteUser)
+
+	tasks := api.Group("/tasks", h.AuthMiddleware)
+	tasks.Get("/", h.ListTasks)
+	tasks.Get("/:id", h.GetTask)
+	tasks.Post("/", h.CreateTask)
+	tasks.Patch("/:id", h.UpdateTask)
+	tasks.Delete("/:id", h.DeleteTask)
 }
 
 func (h *Handlers) Health(c *fiber.Ctx) error {
@@ -60,7 +87,7 @@ func (h *Handlers) Register(c *fiber.Ctx) error {
 	err = h.DB.QueryRow(context.Background(),
 		`INSERT INTO users(name,email,hashed_password,age) VALUES($1,$2,$3,$4) RETURNING *`,
 		input.Name, input.Email, string(hash), input.Age,
-	).Scan(&user)
+	).Scan(&user.ID, &user.Name, &user.Email, &user.Age, &user.IsActive, &user.IsSuperuser, &user.HashedPassword, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": "Failed to create user"})
 	}
@@ -89,7 +116,7 @@ func (h *Handlers) Login(c *fiber.Ctx) error {
 
 	var user models.User
 	err := h.DB.QueryRow(context.Background(),
-		"SELECT * FROM users WHERE email=$1", input.Email).Scan(&user)
+		"SELECT * FROM users WHERE email=$1", input.Email).Scan(&user.ID, &user.Name, &user.Email, &user.Age, &user.IsActive, &user.IsSuperuser, &user.HashedPassword, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil {
 		return c.Status(401).JSON(fiber.Map{"error": "Invalid credentials"})
 	}
@@ -114,14 +141,11 @@ func (h *Handlers) Refresh(c *fiber.Ctx) error {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid request"})
 	}
 
-	claims, err := jwt.ParseWithClaims(input.RefreshToken, &Claims{}, func(t *jwt.Token) (interface{}, error) {
-		return []byte(h.Config.JWTSecret), nil
-	})
-	if err != nil || claims == nil {
+	refreshClaims, ok := h.parseToken(input.RefreshToken, "refresh")
+	if !ok {
 		return c.Status(401).JSON(fiber.Map{"error": "Invalid token"})
 	}
 
-	refreshClaims := claims.Claims.(*Claims)
 	token, _ := h.generateToken(refreshClaims.UserID, refreshClaims.Email)
 	newRefresh, _ := h.generateRefreshToken(refreshClaims.UserID, refreshClaims.Email)
 
@@ -196,7 +220,7 @@ func (h *Handlers) CreateUser(c *fiber.Ctx) error {
 	err := h.DB.QueryRow(context.Background(),
 		`INSERT INTO users(name,email,hashed_password,age) VALUES($1,$2,$3,$4) RETURNING *`,
 		input.Name, input.Email, string(hash), input.Age,
-	).Scan(&user)
+	).Scan(&user.ID, &user.Name, &user.Email, &user.Age, &user.IsActive, &user.IsSuperuser, &user.HashedPassword, &user.CreatedAt, &user.UpdatedAt)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": "Failed to create user"})
 	}
@@ -213,6 +237,9 @@ func (h *Handlers) UpdateUser(c *fiber.Ctx) error {
 	id, err := uuid.Parse(c.Params("id"))
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid user ID"})
+	}
+	if c.Locals("user_id") != id {
+		return c.Status(403).JSON(fiber.Map{"error": "Forbidden"})
 	}
 
 	var input models.UserUpdate
@@ -268,6 +295,9 @@ func (h *Handlers) DeleteUser(c *fiber.Ctx) error {
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid user ID"})
 	}
+	if c.Locals("user_id") != id {
+		return c.Status(403).JSON(fiber.Map{"error": "Forbidden"})
+	}
 
 	result, err := h.DB.Exec(context.Background(), "DELETE FROM users WHERE id=$1", id)
 	if err != nil || result.RowsAffected() == 0 {
@@ -312,6 +342,11 @@ func (h *Handlers) ListTasks(c *fiber.Ctx) error {
 }
 
 func (h *Handlers) GetTask(c *fiber.Ctx) error {
+	userID, ok := c.Locals("user_id").(uuid.UUID)
+	if !ok {
+		return c.Status(401).JSON(fiber.Map{"error": "Unauthorized"})
+	}
+
 	id, err := uuid.Parse(c.Params("id"))
 	if err != nil {
 		return c.Status(400).JSON(fiber.Map{"error": "Invalid task ID"})
@@ -319,7 +354,7 @@ func (h *Handlers) GetTask(c *fiber.Ctx) error {
 
 	var task models.Task
 	err = h.DB.QueryRow(context.Background(),
-		"SELECT * FROM tasks WHERE id=$1", id).Scan(
+		"SELECT * FROM tasks WHERE id=$1 AND user_id=$2", id, userID).Scan(
 		&task.ID, &task.Title, &task.Description, &task.Priority, &task.Completed, &task.UserID, &task.CreatedAt, &task.UpdatedAt)
 	if err != nil {
 		return c.Status(404).JSON(fiber.Map{"error": "Task not found"})
@@ -351,7 +386,7 @@ func (h *Handlers) CreateTask(c *fiber.Ctx) error {
 	err := h.DB.QueryRow(context.Background(),
 		`INSERT INTO tasks(title,description,priority,user_id) VALUES($1,$2,$3,$4) RETURNING *`,
 		input.Title, input.Description, priority, userID,
-	).Scan(&task)
+	).Scan(&task.ID, &task.Title, &task.Description, &task.Priority, &task.Completed, &task.UserID, &task.CreatedAt, &task.UpdatedAt)
 	if err != nil {
 		return c.Status(500).JSON(fiber.Map{"error": "Failed to create task"})
 	}
@@ -452,6 +487,7 @@ func (h *Handlers) generateToken(userID uuid.UUID, email string) (string, error)
 	claims := Claims{
 		UserID: userID,
 		Email:  email,
+		Type:   "access",
 		RegisteredClaims: jwt.RegisteredClaims{
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(h.Config.JWTExpiration * time.Hour)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
@@ -466,8 +502,9 @@ func (h *Handlers) generateRefreshToken(userID uuid.UUID, email string) (string,
 	claims := Claims{
 		UserID: userID,
 		Email:  email,
+		Type:   "refresh",
 		RegisteredClaims: jwt.RegisteredClaims{
-			ExpiresAt: jwt.NewNumericDate(time.Now().Add(h.Config.RefreshExp * 24*time.Hour)),
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(h.Config.RefreshExp * 24 * time.Hour)),
 			IssuedAt:  jwt.NewNumericDate(time.Now()),
 		},
 	}
@@ -476,25 +513,22 @@ func (h *Handlers) generateRefreshToken(userID uuid.UUID, email string) (string,
 	return token.SignedString([]byte(h.Config.JWTSecret))
 }
 
-func (h *Handlers) AuthMiddleware(c *fiber.Ctx) error {
-	authHeader := c.Get("Authorization")
-	if authHeader == "" {
-		return c.Status(401).JSON(fiber.Map{"error": "Unauthorized"})
-	}
-
-	tokenStr := ""
-	if len(authHeader) > 7 && authHeader[:7] == "Bearer " {
-		tokenStr = authHeader[7:]
-	} else {
-		return c.Status(401).JSON(fiber.Map{"error": "Invalid authorization header"})
-	}
-
+func (h *Handlers) parseToken(tokenStr, typ string) (*Claims, bool) {
 	claims := &Claims{}
 	token, err := jwt.ParseWithClaims(tokenStr, claims, func(t *jwt.Token) (interface{}, error) {
 		return []byte(h.Config.JWTSecret), nil
-	})
+	}, jwt.WithValidMethods([]string{"HS256"}))
+	return claims, err == nil && token.Valid && claims.Type == typ
+}
 
-	if err != nil || !token.Valid {
+func (h *Handlers) AuthMiddleware(c *fiber.Ctx) error {
+	scheme, tokenStr, found := strings.Cut(c.Get("Authorization"), " ")
+	if !found || !strings.EqualFold(scheme, "Bearer") || tokenStr == "" {
+		return c.Status(401).JSON(fiber.Map{"error": "Unauthorized"})
+	}
+
+	claims, ok := h.parseToken(tokenStr, "access")
+	if !ok {
 		return c.Status(401).JSON(fiber.Map{"error": "Invalid token"})
 	}
 

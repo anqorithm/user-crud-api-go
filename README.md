@@ -256,6 +256,8 @@ JWT_REFRESH_EXPIRATION_DAYS=7
 | `POST` | `/api/v1/auth/login` | Login and get tokens |
 | `POST` | `/api/v1/auth/refresh` | Refresh token |
 
+All `/users` and `/tasks` routes need an `Authorization: Bearer <access_token>` header. You can only update or delete your own account, and only see or change your own tasks.
+
 ### Users
 
 | Method | Endpoint | Description |
