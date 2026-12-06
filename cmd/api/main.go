@@ -69,28 +69,7 @@ func main() {
 	app.Use(logger.New())
 	app.Use(cors.New())
 
-	app.Get("/health", h.Health)
-
-	api := app.Group("/api/v1")
-
-	auth := api.Group("/auth")
-	auth.Post("/register", h.Register)
-	auth.Post("/login", h.Login)
-	auth.Post("/refresh", h.Refresh)
-
-	users := api.Group("/users")
-	users.Get("/", h.ListUsers)
-	users.Get("/:id", h.GetUser)
-	users.Post("/", h.CreateUser)
-	users.Patch("/:id", h.UpdateUser)
-	users.Delete("/:id", h.DeleteUser)
-
-	tasks := api.Group("/tasks", h.AuthMiddleware)
-	tasks.Get("/", h.ListTasks)
-	tasks.Get("/:id", h.GetTask)
-	tasks.Post("/", h.CreateTask)
-	tasks.Patch("/:id", h.UpdateTask)
-	tasks.Delete("/:id", h.DeleteTask)
+	h.Routes(app)
 
 	log.Println("Server starting on :8000")
 	log.Fatal(app.Listen(":8000"))
