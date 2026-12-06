@@ -1,6 +1,6 @@
 # User CRUD API
 
-[![Go](https://img.shields.io/badge/Go-1.22-blue)](https://go.dev/)
+[![Go](https://img.shields.io/badge/Go-1.26-blue)](https://go.dev/)
 [![Fiber](https://img.shields.io/badge/Fiber-v2-green)](https://gofiber.io/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-blue)](https://www.postgresql.org/)
 [![Redis](https://img.shields.io/badge/Redis-7-red)](https://redis.io/)
@@ -181,7 +181,7 @@ graph TB
 
 ### Prerequisites
 
-- Go 1.22+
+- Go 1.26+
 - Docker & Docker Compose
 
 ### Local Development
